@@ -585,21 +585,9 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESU
                     return LRESULT(0);
                 }
             }
-            // "Clicar no papel de parede para mostrar a mesa" vem em "Só no Organizador Visual" (macOS 15/26); ao lado do
-            // Dock (a faixa da borda dele) o clique sempre mostra a mesa
             if !st.revealed {
                 let modo = shell::setting("clique_mostra_mesa", "palco");
-                let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
-                let _ = GetMonitorInfoW(MonitorFromPoint(pt, MONITOR_DEFAULTTOPRIMARY), &mut mi);
-                let mb = menubar::hwnd();
-                let dpi = GetDpiForWindow(if mb.0.is_null() { GetDesktopWindow() } else { mb });
-                let faixa = 100 * if dpi == 0 { 96 } else { dpi as i32 } / 96;
-                let beside = match dock::posicao() {
-                    1 => pt.x < mi.rcMonitor.left + faixa,
-                    2 => pt.x >= mi.rcMonitor.right - faixa,
-                    _ => pt.y >= mi.rcMonitor.bottom - faixa,
-                };
-                if modo == "0" || (modo == "palco" && shell::setting("organizador", "0") != "1" && !beside) {
+                if !wallpaper_reveals(&modo, shell::setting("organizador", "0") == "1") {
                     return LRESULT(0);
                 }
             }
@@ -645,6 +633,19 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESU
     }
     DefWindowProcW(h, m, w_, l)
 }
+fn wallpaper_reveals(mode: &str, stage_manager: bool) -> bool {
+    mode == "1" || (mode == "palco" && stage_manager)
+}
+
+#[test]
+fn wallpaper_click_respects_stage_manager() {
+    for active in [false, true] {
+        assert!(wallpaper_reveals("1", active));
+        assert_eq!(wallpaper_reveals("palco", active), active);
+        assert!(!wallpaper_reveals("0", active));
+    }
+}
+
 fn hook_thread() {
     shell::thread_de_gancho();
     unsafe {
