@@ -8,20 +8,55 @@ use comum::windows::Win32::Foundation::*;
 use comum::windows::Win32::Storage::FileSystem::*;
 use comum::{pc, wz, Global};
 
-pub const COUNT: usize = 7;
-pub const NAMES: [&str; COUNT] = ["Vermelho", "Laranja", "Amarelo", "Verde", "Azul", "Roxo", "Cinza"];
-static COLORS: Global<[u32; COUNT]> = Global::new([0xFF453A, 0xFF9F0A, 0xFFD60A, 0x30D158, 0x0A84FF, 0xBF5AF2, 0x98989D]);
+pub const COUNT: usize = u32::BITS as usize;
+pub const NAMES: [&str; 7] = ["Vermelho", "Laranja", "Amarelo", "Verde", "Azul", "Roxo", "Cinza"];
+static COLORS: Global<[u32; 7]> = Global::new([0xFF453A, 0xFF9F0A, 0xFFD60A, 0x30D158, 0x0A84FF, 0xBF5AF2, 0x98989D]);
 /// Tahoe: as cores do sistema do macOS 26 são mais vivas (claro/escuro)
 pub fn tema(tahoe: bool, dark: bool) {
-    const SEQ: [u32; COUNT] = [0xFF453A, 0xFF9F0A, 0xFFD60A, 0x30D158, 0x0A84FF, 0xBF5AF2, 0x98989D];
-    const TH: [[u32; COUNT]; 2] = [[0xFF383C, 0xFF8D28, 0xFFCC00, 0x34C759, 0x0088FF, 0xCB30E0, 0x8E8E93], [0xFF4245, 0xFF9230, 0xFFD600, 0x30D158, 0x0091FF, 0xDB34F2, 0x98989D]];
+    const SEQ: [u32; 7] = [0xFF453A, 0xFF9F0A, 0xFFD60A, 0x30D158, 0x0A84FF, 0xBF5AF2, 0x98989D];
+    const TH: [[u32; 7]; 2] = [[0xFF383C, 0xFF8D28, 0xFFCC00, 0x34C759, 0x0088FF, 0xCB30E0, 0x8E8E93], [0xFF4245, 0xFF9230, 0xFFD600, 0x30D158, 0x0091FF, 0xDB34F2, 0x98989D]];
     *COLORS.get() = if tahoe { TH[dark as usize] } else { SEQ };
 }
 pub fn color(i: usize) -> u32 {
-    COLORS.get()[i]
+    COLORS.get()[palette(i)]
+}
+use crate::preferencias as pref;
+pub fn palette(i:usize)->usize {
+    pref::get(&format!("cor{i}")).parse::<usize>().unwrap_or(i)%7
+}
+pub fn name(i:usize)->String {
+    let n=pref::get(&format!("nome{i}"));
+    if n.is_empty() && i<7 {comum::tr(NAMES[i])} else {n}
+}
+pub fn active()->impl Iterator<Item=usize> {
+    (0..COUNT).filter(|i|!pref::on(&format!("apagada{i}")) && (*i<7 || !pref::get(&format!("nome{i}")).is_empty()))
+}
+pub fn favorites()->[Option<usize>;7] {
+    let mut list=[None;7];
+    let ids:Vec<_>=active().collect();
+    for (i,slot) in list.iter_mut().enumerate(){
+        let v=pref::get(&format!("favorita{i}"));
+        *slot=if v.is_empty(){Some(i)}else{v.parse().ok()}.filter(|id|ids.contains(id));
+    }
+    list
+}
+pub fn pin(id:usize,dest:Option<usize>){
+    let mut slots=favorites();
+    let old=slots.iter().position(|v|*v==Some(id));
+    if let Some(i)=old {slots[i]=None;}
+    if let Some(j)=dest {
+        if let Some(i)=old {slots[i]=slots[j];}
+        slots[j]=Some(id);
+    }
+    for (i,v) in slots.iter().enumerate(){
+        pref::put(&format!("favorita{i}"),&v.map(|x|x.to_string()).unwrap_or_else(||"-".into()));
+    }
 }
 static INDEX: Global<Option<BTreeMap<String, (u32, String)>>> = Global::new(None);
 fn index_file() -> std::path::PathBuf {
+    #[cfg(test)]
+    let d = crate::opcoes::options_file().parent().unwrap().to_path_buf();
+    #[cfg(not(test))]
     let d = std::path::PathBuf::from(std::env::var("APPDATA").unwrap_or_default()).join("Arquivos");
     let _ = std::fs::create_dir_all(&d);
     d.join("etiquetas.txt")
@@ -57,7 +92,7 @@ pub fn read(path: &str) -> u32 {
         return 0;
     }
     match std::fs::read(format!("{path}:Arquivos.Etiquetas")) {
-        Ok(b) => String::from_utf8_lossy(&b).trim().parse::<u32>().unwrap_or(0) & ((1 << COUNT) - 1),
+        Ok(b) => String::from_utf8_lossy(&b).trim().parse::<u32>().unwrap_or(0),
         Err(_) => 0,
     }
 }

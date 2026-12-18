@@ -1850,8 +1850,8 @@ fn arrange(forget_saved: bool) {
 // ------------------------------------------------------------------ discos na mesa (GitHub #10)
 // Como no Finder do Mac (Ajustes > Geral > "Mostrar estes itens na mesa"): mesa_discos_internos e mesa_discos_externos
 // (os dois desligados por padrão). Os discos entram no topo da grade da direita, cada tipo com o seu ícone; CDs e
-// DVDs vão junto com os externos. A lista só é relida quando um disco entra ou sai (WM_DEVICECHANGE ou a máscara das
-// letras mudou), não a cada mudança na pasta da mesa.
+// DVDs seguem os externos até a primeira escolha separada. A lista é relida quando muda um ajuste ou a máscara das
+// letras, não a cada mudança na pasta da mesa.
 #[derive(Clone)]
 struct Disco {
     raiz: String,
@@ -1862,9 +1862,13 @@ static DISCOS: Mutex<Vec<Disco>> = Mutex::new(Vec::new());
 static DISCOS_SUJO: AtomicBool = AtomicBool::new(true);
 static DISCOS_MASCARA: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 static DISCOS_AJ: AtomicI32 = AtomicI32::new(-1);
-/// bit 1: discos internos, bit 2: externos
+/// Unidades internas, externas, ópticas e de rede.
 fn discos_aj() -> i32 {
-    (shell::setting("mesa_discos_internos", "0") == "1") as i32 | ((shell::setting("mesa_discos_externos", "0") == "1") as i32) << 1
+    let externos = shell::setting("mesa_discos_externos", "0");
+    (shell::setting("mesa_discos_internos", "0") == "1") as i32
+        | ((externos == "1") as i32) << 1
+        | ((shell::setting("mesa_discos_opticos", &externos) == "1") as i32) << 2
+        | ((shell::setting("mesa_servidores", "0") == "1") as i32) << 3
 }
 /// disco "fixo" que na verdade está na USB, no Thunderbolt/1394 ou num cartão (o HD externo aparece como DRIVE_FIXED)
 fn disco_na_usb(raiz: &str) -> bool {
@@ -1913,9 +1917,10 @@ fn ler_discos() {
                     3 => if disco_na_usb(&raiz) { 2 } else { 1 }, // DRIVE_FIXED
                     2 => 2, // DRIVE_REMOVABLE
                     5 => 3, // DRIVE_CDROM
-                    _ => continue, // rede, RAM disk, sem raiz
+                    4 => 4, // DRIVE_REMOTE
+                    _ => continue, // RAM disk, sem raiz
                 };
-                if (tipo == 1 && aj & 1 == 0) || (tipo != 1 && aj & 2 == 0) {
+                if aj & (1 << (tipo - 1)) == 0 {
                     continue;
                 }
                 let mut rotulo = [0u16; 261];
@@ -1972,7 +1977,7 @@ fn disco_verbo(owner: HWND, raiz: &str, verbo: &str) {
 fn disco_menu(h: HWND, screen: POINT, idx: usize) {
     let it = s().items[idx].clone();
     let mut items = vec![MItem::new(tr("Abrir"), 1), MItem::sep(), MItem::new(tr("Obter Informações"), 2).shortcut("Ctrl+I")];
-    if it.disco >= 2 {
+    if matches!(it.disco, 2 | 3) {
         items.push(MItem::sep());
         items.push(MItem::new(format!("{} \u{201C}{}\u{201D}", tr("Ejetar"), it.name), 3).shortcut("Ctrl+E"));
     }
@@ -2072,7 +2077,9 @@ fn reload() {
             st.items.push(it);
         }
     }
-    st.items.sort_by(|a, b| unsafe { StrCmpLogicalW(pc(&wz(&a.name)), pc(&wz(&b.name))) }.cmp(&0));
+    let pastas = shell::setting("mesa_pastas_primeiro", "0") == "1";
+    st.items.sort_by(|a, b| (pastas && b.dir).cmp(&(pastas && a.dir))
+        .then_with(|| unsafe { StrCmpLogicalW(pc(&wz(&a.name)), pc(&wz(&b.name))) }.cmp(&0)));
     // GitHub #10: os discos na frente (sem lugar guardado, ficam no topo da grade da direita, como no Mac)
     DISCOS_AJ.store(discos_aj(), Ordering::Relaxed);
     if DISCOS_SUJO.load(Ordering::Relaxed) {
@@ -3786,6 +3793,7 @@ fn background_menu(h: HWND, screen: POINT) {
         }
         6..=9 => {
             let size = |i: &Item| std::fs::metadata(&i.path).map(|m| m.len()).unwrap_or(0);
+            let pastas = id == 6 && shell::setting("mesa_pastas_primeiro", "0") == "1";
             let kind = |i: &Item| if i.dir { String::new() } else { ext_of(&i.path) };
             st.items.sort_by(|a, b| {
                 let o = match id {
@@ -3795,7 +3803,7 @@ fn background_menu(h: HWND, screen: POINT) {
                     _ => std::cmp::Ordering::Equal,
                 };
                 // os discos continuam na frente (GitHub #10)
-                (a.disco == 0).cmp(&(b.disco == 0)).then(o).then_with(|| unsafe { StrCmpLogicalW(pc(&wz(&a.name)), pc(&wz(&b.name))) }.cmp(&0))
+                (a.disco == 0).cmp(&(b.disco == 0)).then((pastas && b.dir).cmp(&(pastas && a.dir))).then(o).then_with(|| unsafe { StrCmpLogicalW(pc(&wz(&a.name)), pc(&wz(&b.name))) }.cmp(&0))
             });
             arrange(true);
             redraw();
@@ -4219,7 +4227,7 @@ unsafe extern "system" fn desk_proc(h: HWND, m: u32, wp: WPARAM, l: LPARAM) -> L
                         new_folder(cl);
                     }
                     ('I', true) if !sel.is_empty() && st.items[sel[0]].disco > 0 => disco_verbo(h, &st.items[sel[0]].path.clone(), "properties"),
-                    ('E', true) if !sel.is_empty() && st.items[sel[0]].disco >= 2 => {
+                    ('E', true) if !sel.is_empty() && matches!(st.items[sel[0]].disco, 2 | 3) => {
                         let it = st.items[sel[0]].clone();
                         ejetar(h, &it); // Cmd+E do Mac
                     }

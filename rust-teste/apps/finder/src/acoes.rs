@@ -49,6 +49,8 @@ pub fn run_verb(verb: &str) {
     if crate::modo_foto() {
         return;
     }
+    if verb=="delete" && crate::preferencias::on("aviso_nuvem") && paths.iter().any(|p|crate::nuvem::na_nuvem(p))
+        && app2d::message_box(&tr("Apagar os itens selecionados da nuvem e dos dispositivos sincronizados?"),"Finder",MB_YESNO|MB_ICONWARNING|MB_DEFBUTTON2)!=IDYES {return;}
     let hr = shellmenu::invoke_verb(s().hwnd, &folder, &paths, verb);
     if hr.is_err() {
         flash(&tr("Não foi possível concluir a ação"));
@@ -135,14 +137,14 @@ fn show_tag_menu(p: POINT) {
     if paths.is_empty() {
         return;
     }
-    let mut items: Vec<Item> = (0..tags::COUNT).map(|t| Item::new(tr(tags::NAMES[t]), 1 + t as i32).checked(all_have(t))).collect();
+    let mut items: Vec<Item> = tags::active().map(|t| Item::new(tags::name(t), 1 + t as i32).checked(all_have(t))).collect();
     items.push(Item::sep());
-    items.push(Item::new(tr("Remover Todas as Etiquetas"), 20));
+    items.push(Item::new(tr("Remover Todas as Etiquetas"), 100));
     let id = ctxmenu::show_items(s().hwnd, p, &items);
-    if id == 20 {
+    if id == 100 {
         set_tag(&paths, -1, false);
     } else if id >= 1 && id as usize <= tags::COUNT {
-        set_tag(&paths, id - 1, !items[id as usize - 1].checked);
+        set_tag(&paths, id - 1, !all_have(id as usize - 1));
     }
 }
 pub fn open_new_window(folder: &str) {
@@ -153,7 +155,7 @@ pub fn open_new_window(folder: &str) {
 fn show_sidebar_menu(k: usize, screen: POINT) {
     let e = s().side[k].clone();
     let mut items = vec![Item::new(tr("Abrir"), 1), Item::new(tr("Abrir em Nova Aba"), 6), Item::new(tr("Abrir em Nova Janela"), 2), Item::sep()];
-    if e.fav >= 0 {
+    if e.fav >= 0 || e.cloud != 0 {
         items.push(Item::new(tr("Remover da Barra Lateral"), 3));
         items.push(Item::sep());
     }
@@ -165,6 +167,7 @@ fn show_sidebar_menu(k: usize, screen: POINT) {
         1 => navigate(&e.path, true, "", false),
         2 => open_new_window(&e.path),
         6 => new_tab(&e.path),
+        3 if e.cloud != 0 => crate::preferencias::hide_cloud(&e.path),
         3 => crate::lateral::remove_favorite(e.fav),
         4 => get_info(vec![e.path.clone()]),
         5 => {
@@ -472,7 +475,7 @@ fn show_mac_menu(screen: POINT, folder: &str, paths: &[String]) {
     const M_NEWFILE0: i32 = 300; // Novo Arquivo › tipos (issue #454)
     const M_ALWAYS0: i32 = 150; // Abrir Com › Sempre Abrir Com › app (issue #478)
     const M_DEFOPEN: i32 = 170; // Abrir Com › Sempre Abrir Com › o padrão do Windows
-    const M_TAG0: i32 = 40;
+    const M_TAG0: i32 = 4000;
     const M_SORT0: i32 = 60;
     const M_OTHER: i32 = 99;
     const M_WITH0: i32 = 100;
@@ -598,13 +601,13 @@ fn show_mac_menu(screen: POINT, folder: &str, paths: &[String]) {
         items.push(Item::sep());
         // fileira de bolinhas das etiquetas, como no Tahoe; ✓ nas que todos os selecionados já têm
         let mut dots = Item::new(" ", 0);
-        for t in 0..tags::COUNT {
+        for t in tags::favorites().into_iter().flatten() {
             dots.dots.push(Dot { id: M_TAG0 + t as i32, rgb: tags::color(t), on: all_have(t) });
         }
-        items.push(dots);
+        if !dots.dots.is_empty() { items.push(dots); }
         let mut ti = i_(tr("Etiquetas"), 0, 0xE8EC);
-        for t in 0..tags::COUNT {
-            ti.sub.push(Item::new(tr(tags::NAMES[t]), M_TAG0 + t as i32).checked(all_have(t)));
+        for t in tags::active() {
+            ti.sub.push(Item::new(tags::name(t), M_TAG0 + t as i32).checked(all_have(t)));
         }
         ti.sub.push(Item::sep());
         ti.sub.push(Item::new(tr("Remover Todas as Etiquetas"), M_TAGNONE));

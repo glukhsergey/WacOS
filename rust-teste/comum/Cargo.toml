@@ -51,6 +51,7 @@ features = [
     "Media_Ocr",
     "Security_Credentials_UI",
     "Globalization",
+    "Storage_Provider",
     "Storage",
     "Storage_FileProperties",
     "Storage_Streams",

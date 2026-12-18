@@ -365,6 +365,13 @@ pub fn apply_filter() {
         items.push(e2);
     }
     s().items = items;
+    if crate::preferencias::on("sem_ext") {
+        for e in &mut s().items {
+            if !e.dir && e.label == e.name {
+                if let Some((stem,_))=e.name.rsplit_once('.') { if !stem.is_empty() {e.label=stem.into();} }
+            }
+        }
+    }
     sort_items();
     s().rows_dirty = true;
     let f = s().items.iter().position(|e| e.sel).map(|x| x as i32).unwrap_or(-1);
@@ -877,13 +884,42 @@ pub fn trash_verb(paths: &[String], verb: &str) -> usize {
         done
     }
 }
+// Só a data de exclusão fornecida pela Lixeira, nunca a data do arquivo.
+fn expirou(data:u64, agora:u64)->bool {
+    data>0 && agora.saturating_sub(data) > 30 * 86400 * 10_000_000
+}
+pub fn limpar_antigos(){
+    let Ok(now)=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH) else{return};
+    let agora=(now.as_secs()+11_644_473_600)*10_000_000;
+    let mut paths=Vec::new();
+    unsafe {
+        let mut key=PROPERTYKEY::default();
+        if PSGetPropertyKeyFromName(w!("System.Recycle.DateDeleted"), &mut key).is_err(){return;}
+        for it in recycle_items(){
+            let Ok(item)=it.cast::<IShellItem2>() else{continue};
+            let Ok(data)=item.GetFileTime(&key) else{continue};
+            if expirou(ft(&data),agora){
+                if let Some(path)=item_name(&it,SIGDN_FILESYSPATH){paths.push(path);}
+            }
+        }
+    }
+    if !paths.is_empty(){trash_verb(&paths,"delete");}
+}
+#[test]
+fn prazo_da_lixeira(){
+    let prazo=30*86400*10_000_000u64;
+    assert!(!expirou(0,prazo+5));
+    assert!(!expirou(5,prazo+5));
+    assert!(expirou(4,prazo+5));
+    assert!(!expirou(10,5));
+}
 pub fn empty_trash() {
     unsafe {
         let mut q = SHQUERYRBINFO { cbSize: std::mem::size_of::<SHQUERYRBINFO>() as u32, ..Default::default() };
         if SHQueryRecycleBinW(PCWSTR::null(), &mut q).is_ok() && q.i64NumItems == 0 {
             return;
         }
-        let _ = SHEmptyRecycleBinW(s().hwnd, PCWSTR::null(), 0); // a confirmação do Windows vira o alerta do Mac (Shell)
+        let _ = SHEmptyRecycleBinW(s().hwnd, PCWSTR::null(), crate::preferencias::on("sem_confirmar") as u32); // a confirmação do Windows vira o alerta do Mac (Shell)
     }
 }
 pub fn refresh_tag_view() {

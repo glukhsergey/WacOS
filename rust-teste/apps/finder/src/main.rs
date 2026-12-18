@@ -29,6 +29,9 @@ mod escolher;
 mod estado;
 mod info;
 mod lateral;
+mod preferencias;
+mod ajustes_finder;
+mod nuvem;
 mod media;
 mod opcoes;
 mod padrao;
@@ -1031,7 +1034,7 @@ fn handle_key(mut vk: u16, lparam: isize) -> bool {
         return true;
     }
     if ctrl && !shift && v == VK_OEM_COMMA {
-        lateral::finder_settings();
+        ajustes_finder::show();
         return true;
     }
     if ctrl && alt && ch(b'P') {
@@ -1106,7 +1109,7 @@ fn handle_key(mut vk: u16, lparam: isize) -> bool {
         return true;
     }
     if ctrl && !shift && ch(b'N') {
-        acoes::open_new_window(&s().folder.clone());
+        acoes::open_new_window(&preferencias::startup());
         return true;
     }
     if ctrl && ch(b'W') {
@@ -1448,7 +1451,8 @@ unsafe extern "system" fn wnd_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRE
                     let _ = ReleaseCapture();
                 }
                 if w.0 & MK_CONTROL.0 as usize != 0 && s().items[i as usize].dir {
-                    painel::new_tab(&s().items[i as usize].path.clone()); // Ctrl+duplo clique: nova aba
+                    let path=s().items[i as usize].path.clone();
+                    if preferencias::on("janelas") {acoes::open_new_window(&path);} else {painel::new_tab(&path);}
                 } else {
                     vistas::open(i);
                 }
@@ -1759,13 +1763,13 @@ unsafe fn on_mouse_move(h: HWND, w: WPARAM, l: LPARAM) {
         quicklook::ql_seek_at(p.x);
     } else if s().opt_slider_drag {
         opcoes::opt_slider(p.x);
-    } else if s().side_press >= 0 && s().side[s().side_press as usize].fav >= 0 {
+    } else if s().side_press >= 0 && s().side.get(s().side_press as usize).is_some_and(|e| e.fav >= 0 || e.cloud != 0) {
         // arrastando um favorito
         if !s().side_dragging && (p.y - s().side_press_pt.y).abs() > 4.0 {
             s().side_dragging = true;
         }
         if s().side_dragging {
-            s().side_insert = fav_insert_at(p.y);
+            s().side_insert = preferencias::insert_at(p);
             invalidate();
         }
     } else if s().slider_drag {
@@ -2117,7 +2121,7 @@ unsafe fn on_lbutton_up(h: HWND, w: WPARAM, l: LPARAM) {
             let to = s().side_insert;
             s().side_insert = -1;
             if to >= 0 && (row as usize) < s().side.len() {
-                lateral::move_favorite(s().side[row as usize].fav, to);
+                preferencias::drop_item(s().side[row as usize].clone(), to);
             }
             invalidate();
             return;
@@ -2218,6 +2222,7 @@ unsafe fn on_wheel(h: HWND, w: WPARAM, l: LPARAM) {
 }
 unsafe fn on_timer(h: HWND, id: usize) {
     match id {
+        nuvem::TIMER => nuvem::tick(),
         T_ZIP => {
             if zipar::progresso().is_none() {
                 let _ = KillTimer(h, T_ZIP);
@@ -2717,7 +2722,7 @@ fn resolve_start(l: &mut Launch) -> bool {
         st.push('\\');
     }
     if st.is_empty() {
-        *st = known_folder(&FOLDERID_Profile);
+        *st = preferencias::startup();
     }
     let p = std::path::PathBuf::from(&*st);
     if p.is_file() && l.abrir && !modo_foto() && acoes::is_zip(st) {
@@ -2891,7 +2896,9 @@ fn picker_layout() {
 // modo foto: desenha o Finder num PNG, sem janela e sem gravar nada (opções, favoritos, etiquetas, ajustes.txt)
 fn foto(out: &str, args: &[String], l: &mut Launch) -> Result<()> {
     let val = |k: &str| args.iter().find_map(|x| x.strip_prefix(k).map(|v| v.to_string()));
+    let prefs=val("--ajustes-finder=").and_then(|v|v.parse::<usize>().ok()).filter(|i|*i<4);
     let (fw, fh) = val("--tamanho=").and_then(|v| v.split_once('x').and_then(|(a, b)| Some((a.parse().ok()?, b.parse().ok()?)))).unwrap_or((1060.0, 680.0));
+    let (fw,fh)=prefs.map(ajustes_finder::dimensions).unwrap_or((fw,fh));
     s().foto = Some((fw, fh));
     s().scale = 2.0;
     if !resolve_start(l) {
@@ -2919,6 +2926,12 @@ fn foto(out: &str, args: &[String], l: &mut Launch) -> Result<()> {
         let props = D2D1_RENDER_TARGET_PROPERTIES { r#type: D2D1_RENDER_TARGET_TYPE_SOFTWARE, pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED }, dpiX: 192.0, dpiY: 192.0, ..Default::default() };
         let rt = app2d::d2d().CreateWicBitmapRenderTarget(&bmp, &props)?;
         rt.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+        if prefs.is_some(){
+            rt.BeginDraw();
+            ajustes_finder::paint(&rt)?;
+            rt.EndDraw(None,None)?;
+            return app2d::salvar_png(&bmp,out);
+        }
         // algumas passadas: as miniaturas pedidas numa passada entram na seguinte
         for _ in 0..4 {
             rt.BeginDraw();
@@ -3077,6 +3090,7 @@ fn main() {
     }
     let (fonts, ui, icons, body) = create_formats();
     estado::init(fonts, ui, icons, body);
+    s().search_scope = preferencias::on("busca_local") as i32;
     opcoes::load_options(); // as opções da pessoa (só lidas, na foto)
     s().dark = is_dark_mode();
     s().tahoe = liquid_on();
@@ -3153,6 +3167,7 @@ fn main() {
                 s().frente_input = false;
                 s().frente_ate = GetTickCount() + 3000;
                 SetTimer(h, T_FRENTE, 100, None);
+                if preferencias::on("limpar30") { pasta::limpar_antigos(); }
             }
             SetTimer(h, T_WARMUP, 300, None); // menus pré-carregados logo depois de abrir (em outra thread)
         }

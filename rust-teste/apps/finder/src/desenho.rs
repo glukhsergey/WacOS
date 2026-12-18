@@ -678,7 +678,15 @@ pub fn side_panel_r() -> f32 {
     19.0
 }
 /// PR #343: os ícones do Google Drive e do OneDrive (traço fino, como os outros da barra lateral), em SVG
-unsafe fn draw_cloud_brand(rt: &ID2D1RenderTarget, cloud: u8, cx: f32, cy: f32, modern: bool) -> bool {
+pub(crate) unsafe fn draw_cloud_brand(rt: &ID2D1RenderTarget, cloud: u8, cx: f32, cy: f32, modern: bool) -> bool {
+    if cloud == 4 {
+        let Ok(b) = rt.CreateSolidColorBrush(&rgb(56,151,255,1.0),None) else {return false};
+        for (x,y) in [(-3.7,-4.5),(3.7,-4.5),(-3.7,0.4),(3.7,0.4),(0.0,5.3)] {
+            let (x,y) = (cx+x,cy+y);
+            fill_poly(rt,&br(&b),&[pt(x-3.5,y),pt(x,y-2.2),pt(x+3.5,y),pt(x,y+2.2)]);
+        }
+        return true;
+    }
     const GOOGLE: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#3897FF" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"><path d="M 8.28,5.03 Q 8.90,3.95 10.15,3.95 L 13.85,3.95 Q 15.10,3.95 15.72,5.03 L 20.68,13.61 Q 21.30,14.69 20.68,15.77 L 18.82,18.98 Q 18.20,20.06 16.95,20.06 L 7.05,20.06 Q 5.80,20.06 5.18,18.98 L 3.32,15.77 Q 2.70,14.69 3.32,13.61 Z"/><path d="M 9.06,4.22 L 15.10,14.69"/><path d="M 5.96,19.79 L 12.00,9.32"/><path d="M 20.99,14.69 L 8.90,14.69"/></svg>"##;
     const ONEDRIVE: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#3897FF" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"><path d="M 6.45,18.40 A 4.45,4.45 0 1,1 6.69,9.51 A 5.75,5.75 0 0,1 17.83,11.02 A 3.70,3.70 0 1,1 18.25,18.40 Z"/><path d="M 6.69,9.51 Q 8.19,9.59 21.32,16.77"/><path d="M 2.94,16.69 Q 16.34,11.19 17.83,11.02"/></svg>"##;
     if cloud != 1 && cloud != 3 {
@@ -761,12 +769,15 @@ pub unsafe fn draw_sidebar(rt: &ID2D1RenderTarget, pal: &Palette, b: &ID2D1Solid
     if s().side_insert >= 0 {
         // linha azul onde o favorito vai entrar
         let mut y = -1.0;
+        let cloud = s().side_insert >= crate::preferencias::CLOUD_SLOT;
+        let mut slot = crate::preferencias::CLOUD_SLOT;
         for k in 0..s().side.len() {
             let e = &s().side[k];
-            if e.fav < 0 || e.hidden {
+            if e.hidden || (if cloud { e.cloud == 0 || e.fav >= 0 } else { e.fav < 0 }) {
                 continue;
             }
-            if e.fav == s().side_insert {
+            let index = if cloud { slot += 1; slot - 1 } else { e.fav };
+            if index == s().side_insert {
                 y = side_row_top(k);
                 break;
             }
@@ -918,6 +929,14 @@ pub unsafe fn draw_sidebar(rt: &ID2D1RenderTarget, pal: &Palette, b: &ID2D1Solid
             pal.text
         });
         text(rt, &e.label, &side_f, rf(40.0 + dx, y, sw - 12.0, y + srh), &bb);
+    }
+    if s().side_insert == crate::preferencias::CLOUD_SLOT {
+        if let Some(top)=crate::preferencias::empty_cloud_target(){
+            fill_rr(rt,b,rf(9.,top,sw-9.,top+srh),6.,pal.content);
+            b.SetColor(&pal.accent);
+            text(rt,&tr("Armazenamento na Nuvem"),&s().f.side_hdr,rf(18.,top,sw-12.,top+srh),&bb);
+            line(rt,&bb,18.,top+srh-1.,sw-14.,top+srh-1.,2.);
+        }
     }
     rt.PopAxisAlignedClip();
 }
@@ -1463,7 +1482,8 @@ pub unsafe fn draw_big_icon(rt: &ID2D1RenderTarget, e: &Entry, bx: RectF, b: &ID
 }
 /// bolinhas das etiquetas, sobrepostas como no Finder, com um anel da cor do fundo entre elas
 pub fn tag_dots_width(mask: u32) -> f32 {
-    let n = mask.count_ones();
+    if mask == 0 {return 0.0;}
+    let n = tags::active().filter(|t| mask & (1 << t) != 0).count();
     if n > 0 {
         9.0 + (n - 1) as f32 * 6.0
     } else {
@@ -1471,7 +1491,8 @@ pub fn tag_dots_width(mask: u32) -> f32 {
     }
 }
 pub unsafe fn draw_tag_dots(rt: &ID2D1RenderTarget, b: &ID2D1SolidColorBrush, mut x: f32, cy: f32, mask: u32, ring: Cor) {
-    for t in 0..tags::COUNT {
+    if mask == 0 {return;}
+    for t in tags::active() {
         if mask & (1 << t) == 0 {
             continue;
         }

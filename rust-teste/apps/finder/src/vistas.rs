@@ -437,6 +437,12 @@ pub fn end_rename(commit: bool) {
         if let Some(fim) = e.name.strip_prefix(e.label.as_str()) {
             nn += fim;
         }
+        if !e.dir && crate::preferencias::on("aviso_ext") && !ext_of(&e).is_empty()
+            && !nn.to_lowercase().ends_with(&format!(".{}",ext_of(&e)))
+            && app2d::message_box(&tr("Alterar a extensão do arquivo?"), "Finder", MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) != IDYES {
+            crate::invalidate();
+            return;
+        }
         if nn.contains(['\\', '/', ':', '*', '?', '"', '<', '>', '|']) {
             flash(&tr("Um nome não pode conter \\ / : * ? \" < > |"));
         } else {

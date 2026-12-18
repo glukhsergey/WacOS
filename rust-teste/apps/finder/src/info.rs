@@ -709,14 +709,14 @@ unsafe fn paint(inf: &mut Info, rt: &ID2D1RenderTarget) {
     rt.DrawRoundedRectangle(&rr(inflate(tag_field, -0.5), 4.5, 4.5), &b, 1.0, None);
     let mut tx = tag_field.left + 8.0;
     let mut any = false;
-    for t in 0..tags::COUNT {
+    for t in tags::active() {
         if inf.tag_mask & (1 << t) == 0 {
             continue;
         }
         any = true;
         b.SetColor(&crate::rgb_u32(tags::color(t)));
         rt.FillEllipse(&ell(pt(tx + 5.0, y + 11.0), 5.0, 5.0), &b);
-        let nm = tr(tags::NAMES[t]);
+        let nm = tags::name(t);
         let lw = t_small.as_ref().map(|f| crate::desenho::text_width(&nm, f)).unwrap_or(30.0);
         txt(rt, &b, &nm, &t_small, rf(tx + 13.0, y + 4.0, tag_field.right - 4.0, y + 20.0), text_c);
         tx += 13.0 + lw + 10.0;

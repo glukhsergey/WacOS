@@ -311,6 +311,8 @@ pub struct S {
 }
 
 static ST: Global<Option<S>> = Global::new(None);
+#[cfg(test)]
+pub static TEST_UI: std::sync::Mutex<()> = std::sync::Mutex::new(());
 pub fn s() -> &'static mut S {
     ST.get().as_mut().expect("estado do Finder")
 }

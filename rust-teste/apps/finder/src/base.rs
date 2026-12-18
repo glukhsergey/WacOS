@@ -146,7 +146,7 @@ pub fn virtual_name(v: i32) -> String {
     } else if v == VIEW_TRASH {
         tr("Lixeira")
     } else {
-        tr(tags::NAMES[v as usize])
+        tags::name(v as usize)
     }
 }
 pub fn same_path(a: &str, b: &str) -> bool {
@@ -532,6 +532,7 @@ fn drive_kind_rank(path: &str) -> u8 {
 /// na ordem da leitura (pastas primeiro, por nome) e só mudava quando a pessoa entrava nela.
 pub fn sort_entries(mut items: Vec<Entry>, gb: GroupBy) -> Vec<Entry> {
     let (col, asc) = (s().sort_col, s().sort_asc);
+    let folders_first = !crate::preferencias::on("misturar");
     let computer = s().tag_view == VIEW_COMPUTER;
     // as chaves de grupo e de tipo, uma vez por item
     let keys: Vec<(i32, String, u8)> = items
@@ -573,7 +574,7 @@ pub fn sort_entries(mut items: Vec<Entry>, gb: GroupBy) -> Vec<Entry> {
             }
             SortCol::Name | SortCol::Letter => {
                 // fora de "Este Computador" a ordem por letra vira a por nome
-                if a.dir != b.dir && gb == GroupBy::None {
+                if folders_first && a.dir != b.dir && gb == GroupBy::None {
                     return if a.dir { Less } else { Greater }; // pastas primeiro (hábito do Windows)
                 }
                 compare_labels(ia, ib)
@@ -638,6 +639,7 @@ mod sorting_tests {
 
     #[test]
     fn finder_sorting_keeps_windows_name_order_and_sort_preferences() {
+        let _guard = crate::estado::TEST_UI.lock().unwrap_or_else(|e|e.into_inner());
         assert!(app2d::init());
         let (fonts, ui, icons, body) = crate::create_formats();
         crate::estado::init(fonts, ui, icons, body);

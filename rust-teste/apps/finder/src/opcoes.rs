@@ -82,7 +82,10 @@ pub fn apply_folder_view() {
     set_view_ex(v, false);
 }
 
-fn options_file() -> std::path::PathBuf {
+pub(crate) fn options_file() -> std::path::PathBuf {
+    #[cfg(test)]
+    let dir = std::env::temp_dir().join(format!("wacos-finder-test-{}", std::process::id()));
+    #[cfg(not(test))]
     let dir = std::path::PathBuf::from(known_folder(&FOLDERID_RoamingAppData)).join("Arquivos");
     let _ = std::fs::create_dir_all(&dir);
     dir.join("opcoes.txt")

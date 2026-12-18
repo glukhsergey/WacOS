@@ -7,9 +7,7 @@ use comum::windows::Win32::System::WindowsProgramming::{DRIVE_FIXED, DRIVE_REMOT
 use comum::windows::core::*;
 use comum::windows::Win32::Storage::FileSystem::*;
 use comum::windows::Win32::UI::Shell::*;
-use comum::windows::Win32::UI::WindowsAndMessaging::GetWindowRect;
-use comum::windows::Win32::Foundation::{POINT, RECT};
-use comum::ctxmenu::Item;
+use crate::preferencias as pref;
 use comum::*;
 
 use crate::base::*;
@@ -19,6 +17,9 @@ use crate::pasta::*;
 use crate::tags;
 
 fn favorites_file() -> std::path::PathBuf {
+    #[cfg(test)]
+    let dir = crate::opcoes::options_file().parent().unwrap().to_path_buf();
+    #[cfg(not(test))]
     let dir = std::path::PathBuf::from(known_folder(&FOLDERID_RoamingAppData)).join("Arquivos");
     let _ = std::fs::create_dir_all(&dir);
     dir.join("favoritos.txt")
@@ -31,7 +32,7 @@ pub fn save_favorites() {
     app2d::write_lines(&favorites_file(), &lines);
 }
 /// os favoritos padrão: os mesmos do Finder, com as pastas do Windows
-const DEFS: [(&GUID, &str, u16); 8] = [
+pub const DEFS: [(&GUID, &str, u16); 8] = [
     (&FOLDERID_Recent, "Recentes", 0xE823),
     (&FOLDERID_CommonPrograms, "Aplicativos", 0xE71D), // atalhos do menu Iniciar
     (&FOLDERID_Desktop, "Mesa", 0xE7F4),
@@ -128,12 +129,15 @@ fn google_drive() -> Vec<(String, String, u8)> {
     out
 }
 pub fn pastas_nuvem() -> Vec<(String, String, u8)> {
+    #[cfg(test)]
+    if let Some(list)=crate::preferencias::PROVIDERS.get().clone(){return list;}
     let mut v = icloud();
     v.extend(google_drive());
     let od = known_folder(&FOLDERID_SkyDrive);
     if !od.is_empty() && std::path::Path::new(&od).exists() {
         v.push(("OneDrive".to_string(), od, 1));
     }
+    crate::nuvem::completar(&mut v);
     v
 }
 fn cloud_side(label: &str, path: &str, cloud: u8) -> SideEntry {
@@ -145,7 +149,7 @@ fn drives(out: &mut Vec<SideEntry>, title: &str, clouds: &[(String, String, u8)]
     out.push(side(title, "", 0, true));
     let mut pc_ = side(&tr("Este Computador"), "", 0xE7F4, false);
     pc_.tag = VIEW_COMPUTER;
-    out.push(pc_);
+    if !pref::on("sem_pc") { out.push(pc_); }
     let mut remotos: Vec<SideEntry> = Vec::new();
     let mask = unsafe { GetLogicalDrives() };
     for d in 0..26u8 {
@@ -156,10 +160,11 @@ fn drives(out: &mut Vec<SideEntry>, title: &str, clouds: &[(String, String, u8)]
         let rw = wz(&root);
         let t = unsafe { GetDriveTypeW(pc(&rw)) };
         let hidden = is_drive_hidden((b'A' + d) as char);
+        if (t == DRIVE_FIXED && pref::on("sem_internos")) || (t == DRIVE_REMOVABLE && pref::on("sem_externos")) {continue;}
         if hidden || (t != DRIVE_FIXED && t != DRIVE_REMOVABLE && t != DRIVE_REMOTE) {
             continue;
         }
-        if s().side_cloud && clouds.iter().any(|c| same_path(&c.1, &root)) {
+        if clouds.iter().any(|c| same_path(&c.1, &root)) {
             continue; // PR #343: a unidade do Google Drive aparece na nuvem
         }
         let label = sh_display_name(&root);
@@ -188,7 +193,7 @@ fn drives(out: &mut Vec<SideEntry>, title: &str, clouds: &[(String, String, u8)]
             }
         }
     }
-    if !remotos.is_empty() {
+    if !pref::on("sem_rede") && !remotos.is_empty() {
         out.push(side(&tr("Locais Remotos"), "", 0, true));
         out.extend(remotos);
     }
@@ -208,10 +213,15 @@ pub fn build_sidebar() {
             s().emblems.push((p, g));
         }
     }
+    let providers = pref::clouds();
+    let clouds: Vec<_> = providers.iter().filter(|(_,p,_)| pref::cloud_visible(p) && !pref::favorite(p)).cloned().collect();
     let favs = |out: &mut Vec<SideEntry>| {
         out.push(side(&tr("Favoritos"), "", 0, true));
         for (i, f) in s().favs.iter().enumerate() {
             let mut e = side(&f.label, &f.path, f.glyph, false);
+            if let Some((l,p,c)) = providers.iter().find(|(_,p,_)| same_path(p,&f.path)) {
+                e = cloud_side(l,p,*c);
+            }
             e.fav = i as i32;
             out.push(e);
         }
@@ -219,9 +229,8 @@ pub fn build_sidebar() {
     if !s().tahoe && crate::leopard_theme() {
         // Leopard: FAVORITOS, DISPOSITIVOS, COMPARTILHADO e BUSCAR POR (o do Finder do 10.5), sem Etiquetas
         favs(&mut out);
-        let clouds = pastas_nuvem();
-        drives(&mut out, &tr("Dispositivos"), &clouds);
-        if !clouds.is_empty() {
+        drives(&mut out, &tr("Dispositivos"), &providers);
+        if s().side_cloud && !clouds.is_empty() {
             out.push(side(&tr("Compartilhado"), "", 0, true));
             for (l, p, c) in &clouds {
                 out.push(cloud_side(l, p, *c));
@@ -237,7 +246,6 @@ pub fn build_sidebar() {
     } else {
         favs(&mut out);
         // PR #343: os serviços de nuvem instalados juntos sob um título comum
-        let clouds = pastas_nuvem();
         if s().side_cloud && !clouds.is_empty() {
             out.push(side(&tr("Armazenamento na Nuvem"), "", 0, true));
             for (l, p, c) in &clouds {
@@ -245,17 +253,21 @@ pub fn build_sidebar() {
             }
         }
         if s().side_drives {
-            drives(&mut out, &tr("Locais"), &clouds);
+            drives(&mut out, &tr("Locais"), &providers);
         }
         if s().side_tags {
             out.push(side(&tr("Etiquetas"), "", 0, true));
-            for t in 0..tags::COUNT {
-                let mut e = side(&tr(tags::NAMES[t]), "", 0, false);
+            for t in tags::active() {
+                if pref::on(&format!("oculta{t}")) {continue;}
+                let mut e = side(&tags::name(t), "", 0, false);
                 e.tag_color = tags::color(t);
                 e.tag = t as i32;
                 out.push(e);
             }
         }
+    }
+    for i in (0..out.len()).rev() {
+        if out[i].header && out.get(i+1).map_or(true,|e|e.header) {out.remove(i);}
     }
     s().side = out;
     for k in 0..s().side.len() {
@@ -324,39 +336,12 @@ pub fn move_favorite(from: i32, mut to: i32) {
     save_favorites();
     build_sidebar();
 }
-/// Ajustes do Finder (Ctrl+,; issue #60): o que aparece na barra lateral, e as duas opções globais de visualização
-pub fn finder_settings() {
+pub fn toggle_setting(id:i32) {
     let mut defs: Vec<(&GUID, Option<&str>, u16)> = DEFS.iter().map(|(g, l, i)| (*g, Some(*l), *i)).collect();
     defs.push((&FOLDERID_Profile, None, 0xE80F));
     let n = defs.len();
     let mut paths = vec![String::new(); n];
-    let mut items = vec![Item::new(tr("Mostrar na barra lateral:"), 0).disabled(true)];
-    for i in 0..n {
-        paths[i] = known_folder(defs[i].0);
-        if paths[i].is_empty() {
-            continue;
-        }
-        let label = defs[i].1.map(tr).unwrap_or_else(|| file_name(&paths[i]));
-        let on = s().favs.iter().any(|f| f.path.eq_ignore_ascii_case(&paths[i]));
-        items.push(Item::new(label, 1 + i as i32).icon(defs[i].2).checked(on));
-    }
-    items.push(Item::sep());
-    let cl = known_folder(&FOLDERID_SkyDrive);
-    if !cl.is_empty() && std::path::Path::new(&cl).exists() {
-        items.push(Item::new(&tr("Armazenamento na Nuvem"), 40).checked(s().side_cloud).icon(0xE753));
-    }
-    items.push(Item::new(tr("Locais"), 41).checked(s().side_drives).icon(0xEDA2));
-    items.push(Item::new(tr("Etiquetas"), 42).checked(s().side_tags).icon(0xE8EC));
-    items.push(Item::sep());
-    items.push(Item::new(tr("Mostrar Arquivos Ocultos"), 50).checked(s().show_hidden).shortcut("Ctrl+Shift+."));
-    items.push(Item::new(tr("Mostrar Barra de Caminho"), 51).checked(s().path_bar).shortcut("Ctrl+Alt+P"));
-    items.push(Item::new(tr("Enter Abre o Item (F2 Renomeia)"), 52).checked(s().enter_abre));
-    let mut wr = RECT::default();
-    unsafe {
-        let _ = GetWindowRect(s().hwnd, &mut wr);
-    }
-    let p = POINT { x: wr.left + (wr.right - wr.left) / 2 - (110.0 * s().scale) as i32, y: wr.top + (60.0 * s().scale) as i32 };
-    let id = ctxmenu::show_items(s().hwnd, p, &items);
+    for (i,d) in defs.iter().enumerate() {paths[i]=known_folder(d.0);}
     if id >= 1 && id as usize <= n {
         let p = paths[id as usize - 1].clone();
         if let Some(k) = s().favs.iter().position(|f| f.path.eq_ignore_ascii_case(&p)) {
